@@ -40,6 +40,10 @@ jobs:
           pip install flake8 pytest pytest-cov django djangorestframework requests pillow drf_yasg python-dotenv pandas
           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
 
+      - name: tests
+        working-directory: genaxis
+        run: python manage.py test
+
       - name: recent commits
         run: git log --oneline -n 10
 

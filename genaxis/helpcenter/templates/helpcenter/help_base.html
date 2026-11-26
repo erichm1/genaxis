@@ -1,0 +1,33 @@
+{% extends "crispr/base.html" %}
+{% load static %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'helpcenter/help.css' %}">{% endblock %}
+{% block title %}{% block help_title %}Help center{% endblock %}{% endblock %}
+
+{% block content %}
+<div class="help-top">
+  <a class="help-brand" href="{% url 'help_index' %}"><span class="help-mark" aria-hidden="true">?</span>Help center</a>
+  <form class="help-search" action="{% url 'help_index' %}" method="get" role="search">
+    <input type="search" name="q" value="{{ q|default:'' }}" placeholder="Search the help center…" aria-label="Search the help center" maxlength="100">
+    <button type="submit">Search</button>
+  </form>
+</div>
+
+<div class="help-layout">
+  <aside class="help-sidebar">
+    <nav class="help-nav" aria-label="Help sections">
+      {% for s in help_sections %}
+      <div class="help-nav-section">
+        <a class="help-nav-title {% if section and section.pk == s.pk %}active{% endif %}" href="{{ s.url }}">{{ s.title }}{% if not s.is_published %} <span class="badge">Draft</span>{% endif %}</a>
+        <ul>
+          {% for a in s.guides %}
+          <li><a class="help-nav-link {% if article and article.pk == a.pk %}active{% endif %}" href="{{ a.url }}" {% if article and article.pk == a.pk %}aria-current="page"{% endif %}>{{ a.title }}</a></li>
+          {% endfor %}
+        </ul>
+      </div>
+      {% endfor %}
+    </nav>
+    {% if is_staff %}<p class="help"><a href="/admin/helpcenter/helparticle/">Edit articles in the admin</a></p>{% endif %}
+  </aside>
+  <div class="help-main">{% block help_content %}{% endblock %}</div>
+</div>
+{% endblock %}

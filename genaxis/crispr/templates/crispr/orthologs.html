@@ -1,0 +1,94 @@
+{% extends "crispr/base.html" %}
+{% block title %}Compare species{% endblock %}
+{% block content %}
+  <h1>Compare species</h1>
+  <p class="sub">Take a human gene and borrow the “upgrades” of an animal with a special ability — then see what it would take.
+    <a href="{% url 'help_article' 'compare-species' %}">How does this work?</a></p>
+
+  <form method="get" action="{% url 'orthologs' %}" class="card">
+    <label for="panel">1 · Pick an ability</label>
+    <div style="display:flex;gap:8px;align-items:center">
+      <select name="panel" id="panel">
+        {% regroup panels by 1.category as groups %}
+        {% for g in groups %}<optgroup label="{{ g.grouper }}">
+          {% for key, info in g.list %}<option value="{{ key }}" {% if key == panel_key %}selected{% endif %}>{{ info.title }}</option>{% endfor %}
+        </optgroup>{% endfor %}
+      </select>
+      <button type="submit" style="margin:0;white-space:nowrap">Load</button>
+    </div>
+    <p class="help">{{ panel.blurb }}</p>
+  </form>
+
+  <div class="notice"><b>A thought experiment, not a recipe.</b> This is a computer exercise about DNA text.
+    It can't tell you if an edit would work or be safe.
+    <details><summary>Why this matters (read me)</summary><p>{{ panel.note }}</p>
+      {% if panel.editor_hint %}<p><a href="{% url 'simulator' %}?panel={{ panel_key }}">{{ panel.editor_hint }} → open human {{ human.gene }} in “Edit a gene”</a></p>{% endif %}</details></div>
+
+  {% if error %}<div class="alert">{{ error }}</div>{% endif %}
+
+  <form method="post" action="{% url 'orthologs' %}">
+    {% csrf_token %}
+    <input type="hidden" name="panel" value="{{ panel_key }}">
+    <div class="card">
+      <h2>2 · Choose the animal and how much to copy</h2>
+      <div class="grid">
+        <div><label for="donor">Animal to borrow from</label>
+          <select name="donor" id="donor">
+            {% for d in donors %}<option value="{{ d.key }}" {% if d.key == donor_key %}selected{% endif %}>{{ d.key|cut:"-"|title }} ({{ d.species }})</option>{% endfor %}
+          </select>
+          {% for d in donors %}{% if d.key == donor_key %}<p class="help">{{ d.role }}</p>{% endif %}{% endfor %}</div>
+        <div><label for="preset">How much to copy</label>
+          <select name="preset" id="preset">
+            {% for value, label in presets %}<option value="{{ value }}" {% if value == preset %}selected{% endif %}>{{ label }}</option>{% endfor %}
+          </select></div>
+      </div>
+      <button type="submit" name="action" value="preset">Simulate</button>
+    </div>
+
+  {% if result %}
+    <div class="card">
+      <span class="tag mild">{{ summary.level_label }}</span>
+      <p class="headline">{{ summary.headline }}</p>
+      <p class="lead">{{ summary.detail }}</p>
+      <div class="stats">
+        <div class="stat"><b>{{ sim.selected_positions|length }} / {{ sim.substitutions|length }}</b><span>differences copied</span></div>
+        <div class="stat"><b>{{ sim.nt_changes }}</b><span>DNA letters to change</span></div>
+        <div class="stat"><b>{{ sim.plan|length }}</b><span>guide{{ sim.plan|length|pluralize }} needed</span></div>
+        <div class="stat"><b>{{ sim.identity_pct }}% → {{ sim.identity_after_pct }}%</b><span>how alike human and {{ sim.donor.key|cut:"-" }} are</span></div>
+      </div>
+      {% if sim.unreachable %}<p class="help">{{ sim.unreachable }} swap{{ sim.unreachable|pluralize }} sit too far from any cut for Cas9 to make. They are still shown in the pictures below.</p>{% endif %}
+    </div>
+
+    {% include "crispr/_avatar.html" %}
+
+    {% include "crispr/_protein_cards.html" %}
+
+    <details class="adv">
+      <summary>Advanced: choose individual swaps and see the guides</summary>
+      {% if sim.plan %}
+      <h3>Guides needed</h3>
+      <p class="help">Each guide would need its own DNA piece to paste in. More guides = more cost and more risk.</p>
+      <div class="scroll"><table>
+        <tr><th>Guide</th><th>Amino acids it covers</th></tr>
+        {% for p in sim.plan %}<tr><td class="mono">{{ p.guide }}</td><td>{{ p.positions|join:", " }}</td></tr>{% endfor %}
+      </table></div>
+      {% endif %}
+      <h3>Every difference <span class="help">(tick the ones to copy)</span></h3>
+      <div class="subs"><table>
+        <tr><th></th><th>#</th><th>Swap</th><th>DNA change</th><th>How similar</th><th>Cut nearby?</th></tr>
+        {% for s in sim.substitutions %}
+        <tr class="{% if s.position in selected %}sel{% endif %}">
+          <td><input type="checkbox" name="positions" value="{{ s.position }}" style="width:auto" aria-label="Copy difference at position {{ s.position }}" {% if s.position in selected %}checked{% endif %}></td>
+          <td>{{ s.position }}</td><td class="mono">{{ s.human_aa }}→{{ s.donor_aa }}</td>
+          <td class="mono">{{ s.human_codon }}→{{ s.new_codon }}</td>
+          <td><span class="pill {% if s.conservative %}good{% endif %}">{% if s.conservative %}similar{% else %}different{% endif %}</span></td>
+          <td>{% if s.reachable %}yes ({{ s.cut_distance }} letters away){% else %}<span class="pill warn">too far</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </table></div>
+      <button type="submit" name="action" value="custom">Simulate my selection</button>
+    </details>
+  {% endif %}
+  </form>
+{% endblock %}
+{% block scripts %}{% if result %}{% include "crispr/_viewer3d.html" %}{% endif %}{% endblock %}

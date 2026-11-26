@@ -1,0 +1,189 @@
+{% load static %}
+<div class="card" id="avatar-card">
+  <h2>Your avatar <span class="help">(an illustration, not a prediction)</span></h2>
+  {{ avatar|json_script:"avatar-data" }}
+  <div class="avatar-wrap">
+    <div class="avatar-col">
+      <div class="avatar-fig"><div id="avatar-svg" role="img" aria-label="Avatar showing your edits"
+        data-male="{% static 'crispr/avatars/male.jpg' %}" data-female="{% static 'crispr/avatars/female.jpg' %}"></div></div>
+      <div class="avatar-pick" role="group" aria-label="Choose an avatar">
+        <button type="button" data-gender="male" aria-pressed="true">Male</button>
+        <button type="button" data-gender="female" aria-pressed="false">Female</button>
+      </div>
+    </div>
+    <div class="avatar-info">
+      <p class="lead" id="avatar-note" {% if not avatar.note %}hidden{% endif %}>{{ avatar.note }}</p>
+      <ul id="avatar-legend" class="avatar-legend"></ul>
+      <p class="help">The avatar shows <b>colour</b> (which animal it came from), <b>size</b> (how much of the human→animal gap your edit closed)
+        and <b>material</b> (the kind of tissue). Edits you finish on other pages are kept in this browser and added to the same person, so you can combine eyes, ears, nose and muscle.
+        It is a drawing to help you picture the idea — real people would not look like this.</p>
+      <button type="button" id="avatar-reset" style="margin:0">Reset avatar</button>
+    </div>
+  </div>
+</div>
+<script>
+(function () {
+  const KEY = "genaxis.avatar.v1", GKEY = "genaxis.avatar.gender";
+  const data = JSON.parse(document.getElementById("avatar-data").textContent);
+  const host = document.getElementById("avatar-svg");
+  const hex = c => (/^#[0-9a-f]{6}$/i.test(c) ? c : "#94a3b8");
+  const num = (x, d) => (Number.isFinite(+x) ? +x : d);
+  const MATERIALS = new Set(["glass", "membrane", "moist", "fibre", "vessel"]);
+  const f1 = x => (+x).toFixed(1);
+
+  // Where each body part sits on each picture (0-1000 units; both pictures are square)
+  const GEO = {
+    male: {
+      eyes: { c: [[413, 405], [586, 405]], rx: 30, ry: 37 }, nose: { c: [493, 480], rx: 52, ry: 36 },
+      ears: [{ c: [280, 472], a: [313, 472], rx: 36, ry: 64 }, { c: [722, 472], a: [691, 472], rx: 34, ry: 64 }],
+      torsoY: 705, arms: [{ c: [252, 860], rx: 46, ry: 135, r: 9 }, { c: [748, 860], rx: 46, ry: 135, r: -9 }],
+      delt: [[290, 765], [710, 765]], chest: { lungs: [[448, 885], [552, 885]], rx: 46, ry: 80 }, neck: [500, 690]
+    },
+    female: {
+      eyes: { c: [[414, 324], [585, 324]], rx: 40, ry: 30 }, nose: { c: [497, 401], rx: 46, ry: 33 },
+      ears: [{ c: [318, 369], a: [348, 369], rx: 30, ry: 56 }, { c: [683, 369], a: [657, 369], rx: 30, ry: 56 }],
+      torsoY: 610, arms: [{ c: [238, 835], rx: 50, ry: 130, r: 9 }, { c: [762, 835], rx: 50, ry: 130, r: -9 }],
+      delt: [[270, 722], [730, 722]], chest: { lungs: [[440, 765], [560, 765]], rx: 44, ry: 75 }, neck: [500, 560]
+    }
+  };
+
+  let gender = "male";
+  try { gender = localStorage.getItem(GKEY) === "female" ? "female" : "male"; } catch (_) {}
+
+  // Saved edits from this browser, one per body region; the newest edit replaces the same region
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(KEY) || "{}") || {}; } catch (_) { saved = {}; }
+  const fresh = new Set();
+  (data.traits || []).forEach(t => { saved[t.region] = t; fresh.add(t.region); });
+  try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch (_) {}
+
+  const has = r => !!saved[r] && MATERIALS.has(saved[r].material);
+  const scaleOf = r => (saved[r] ? num(saved[r].scale, 1) : 1);
+  const colorOf = r => (saved[r] ? hex(saved[r].color) : "#94a3b8");
+  const lossOf = r => !!saved[r] && saved[r].direction === "loss";
+  const gainOf = r => has(r) && saved[r].direction === "gain" && scaleOf(r) > 1.02;
+
+  function figure() {
+    const g = GEO[gender], img = host.dataset[gender];
+    const defs = [], under = [], over = [];
+    const blur = (id, sd) => defs.push(`<filter id="${id}" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="${sd}"/></filter>`);
+    const pat = (id, body, w, h, extra = "") => defs.push(`<pattern id="${id}" width="${w}" height="${h}" patternUnits="userSpaceOnUse" ${extra}>${body}</pattern>`);
+    // a copy of the picture, enlarged about an anchor and feathered into the original: makes a body part look bigger
+    const grow = (id, s, ax, ay, cx, cy, rx, ry, sx = s, sy = s) => {
+      blur(`b-${id}`, 7);
+      defs.push(`<mask id="m-${id}" maskUnits="userSpaceOnUse" x="0" y="0" width="1000" height="1000"><ellipse cx="${f1(ax + (cx - ax) * sx)}" cy="${f1(ay + (cy - ay) * sy)}" rx="${f1(rx * sx + 6)}" ry="${f1(ry * sy + 6)}" fill="#fff" filter="url(#b-${id})"/></mask>`);
+      return `<g mask="url(#m-${id})"><g transform="translate(${ax} ${ay}) scale(${f1(sx)} ${f1(sy)}) translate(${-ax} ${-ay})"><image href="${img}" width="1000" height="1000"/></g></g>`;
+    };
+
+    // ---- muscle: broaden the shoulders and arms, striped fibre over the sleeves ----
+    if (has("muscle")) {
+      const c = colorOf("muscle"), m = scaleOf("muscle");
+      if (gainOf("muscle")) {
+        const k = 1 + (m - 1) * 0.35;
+        blur("b-torso", 10);
+        defs.push(`<mask id="m-torso" maskUnits="userSpaceOnUse" x="0" y="0" width="1000" height="1000"><rect x="0" y="${g.torsoY - 10}" width="1000" height="${1010 - g.torsoY}" fill="#fff" filter="url(#b-torso)"/></mask>`);
+        under.push(`<g mask="url(#m-torso)"><g transform="translate(500 0) scale(${f1(k)} 1) translate(-500 0)"><image href="${img}" width="1000" height="1000"/></g></g>`);
+      }
+      pat("p-fibre", `<line x1="0" y1="0" x2="0" y2="14" stroke="${c}" stroke-width="5"/>`, 14, 14, 'patternTransform="rotate(30)"');
+      const op = lossOf("muscle") ? 0.25 : 0.5, widen = gainOf("muscle") ? 1 + (m - 1) * 0.35 : 1;
+      g.arms.forEach(a => over.push(`<ellipse cx="${f1(500 + (a.c[0] - 500) * widen)}" cy="${a.c[1]}" rx="${f1(a.rx * (gainOf("muscle") ? m : 1))}" ry="${a.ry}" transform="rotate(${a.r} ${f1(500 + (a.c[0] - 500) * widen)} ${a.c[1]})" fill="url(#p-fibre)" opacity="${op}"/>`));
+      g.delt.forEach(d => over.push(`<circle cx="${f1(500 + (d[0] - 500) * widen)}" cy="${d[1]}" r="${f1(34 * (gainOf("muscle") ? Math.min(m, 1.5) : 1))}" fill="${c}" opacity="${lossOf("muscle") ? 0.12 : 0.22}"/>`));
+    }
+    // ---- ears ----
+    if (has("ears")) {
+      const c = colorOf("ears"), s = scaleOf("ears");
+      pat("p-memb", `<line x1="0" y1="2" x2="8" y2="2" stroke="${c}" stroke-width="1.6"/>`, 8, 6);
+      g.ears.forEach((e, i) => {
+        const sd = i === 0 ? -1 : 1;
+        if (gainOf("ears")) under.push(grow(`ear${i}`, s, e.a[0], e.a[1], e.c[0], e.c[1], e.rx, e.ry));
+        const cx = e.a[0] + (e.c[0] - e.a[0]) * (gainOf("ears") ? s : 1), ry = e.ry * (gainOf("ears") ? s : 1), rx = e.rx * (gainOf("ears") ? s : 1);
+        over.push(`<ellipse cx="${f1(cx)}" cy="${e.c[1]}" rx="${f1(rx)}" ry="${f1(ry)}" fill="${c}" opacity="${lossOf("ears") ? 0.1 : 0.14}"/>
+          <ellipse cx="${f1(cx)}" cy="${e.c[1]}" rx="${f1(rx * 0.7)}" ry="${f1(ry * 0.8)}" fill="url(#p-memb)" opacity=".5"/>`);
+        if (gainOf("ears")) for (let k = 1; k <= 3; k++) {   // sound waves
+          const r = ry * (0.55 + k * 0.32), x0 = cx + sd * (rx + 8);
+          over.push(`<path d="M${f1(x0)} ${f1(e.c[1] - r * 0.7)} A${f1(r)} ${f1(r)} 0 0 ${sd > 0 ? 1 : 0} ${f1(x0)} ${f1(e.c[1] + r * 0.7)}" fill="none" stroke="${c}" stroke-width="5" stroke-linecap="round" opacity="${f1(0.85 - k * 0.2)}"/>`);
+        }
+      });
+    }
+    // ---- nose ----
+    if (has("nose")) {
+      const c = colorOf("nose"), s = scaleOf("nose"), n = g.nose, ax = n.c[0], ay = n.c[1] - n.ry * 0.9;
+      if (gainOf("nose")) under.push(grow("nose", s, ax, ay, n.c[0], n.c[1], n.rx, n.ry));
+      const cy = ay + (n.c[1] - ay) * (gainOf("nose") ? s : 1), rx = n.rx * (gainOf("nose") ? s : 1), ry = n.ry * (gainOf("nose") ? s : 1);
+      over.push(`<ellipse cx="${ax}" cy="${f1(cy)}" rx="${f1(rx)}" ry="${f1(ry)}" fill="${c}" opacity="${lossOf("nose") ? 0.1 : 0.16}"/>
+        <ellipse cx="${f1(ax - rx * 0.28)}" cy="${f1(cy - ry * 0.3)}" rx="${f1(rx * 0.16)}" ry="${f1(ry * 0.22)}" fill="#fff" opacity=".5"/>`);
+      if (gainOf("nose")) for (let i = 0; i < 9; i++) {   // scent drifting in beside the face, towards the nose
+        const t = i / 8, x = 905 - t * 120, y = cy - 20 + Math.sin(t * 5) * 38 + t * 70;
+        over.push(`<circle cx="${f1(x)}" cy="${f1(y)}" r="${f1(11 - t * 5)}" fill="${c}" opacity="${f1(0.85 - t * 0.35)}"/>`);
+      }
+    }
+    // ---- eyes: coloured glow, glassy ring ----
+    if (has("eyes")) {
+      const c = colorOf("eyes"), s = scaleOf("eyes"), loss = lossOf("eyes");
+      blur("b-eye", 9);
+      defs.push(`<radialGradient id="g-eye"><stop offset="0" stop-color="${c}" stop-opacity=".95"/><stop offset=".6" stop-color="${c}" stop-opacity=".5"/><stop offset="1" stop-color="${c}" stop-opacity="0"/></radialGradient>`);
+      g.eyes.c.forEach(p => {
+        if (!loss) over.push(`<ellipse cx="${p[0]}" cy="${p[1]}" rx="${f1(g.eyes.rx * 1.25 * s)}" ry="${f1(g.eyes.ry * 1.2 * s)}" fill="${c}" opacity=".25" filter="url(#b-eye)"/>`);
+        over.push(`<ellipse cx="${p[0]}" cy="${p[1]}" rx="${f1(g.eyes.rx * 0.62 * s)}" ry="${f1(g.eyes.ry * 0.62 * s)}" fill="url(#g-eye)" opacity="${loss ? 0.3 : 0.9}"/>
+          <ellipse cx="${p[0]}" cy="${p[1]}" rx="${f1(g.eyes.rx * 0.66 * s)}" ry="${f1(g.eyes.ry * 0.66 * s)}" fill="none" stroke="${c}" stroke-width="3" opacity=".9"/>
+          <circle cx="${f1(p[0] + g.eyes.rx * 0.2)}" cy="${f1(p[1] - g.eyes.ry * 0.28)}" r="${f1(g.eyes.rx * 0.13)}" fill="#fff" opacity=".9"/>`);
+      });
+    }
+    // ---- chest / lungs ----
+    if (has("lungs")) {
+      const c = colorOf("lungs"), s = scaleOf("lungs"), ch = g.chest;
+      pat("p-vessel-l", `<path d="M0 14 Q7 4 14 14 T28 14 M14 14 L14 28" stroke="${c}" stroke-width="2.4" fill="none"/>`, 28, 28);
+      const op = lossOf("lungs") ? 0.25 : 0.55;
+      ch.lungs.forEach(p => over.push(`<ellipse cx="${p[0]}" cy="${p[1]}" rx="${f1(ch.rx * s)}" ry="${f1(ch.ry * s)}" fill="${c}" opacity="${f1(op * 0.55)}"/>
+        <ellipse cx="${p[0]}" cy="${p[1]}" rx="${f1(ch.rx * s)}" ry="${f1(ch.ry * s)}" fill="url(#p-vessel-l)" opacity="${f1(op + 0.2)}"/>`));
+    }
+    // ---- blood: vessels along neck and arms, a glowing pulse ----
+    if (has("blood")) {
+      const c = colorOf("blood"), loss = lossOf("blood");
+      pat("p-vessel-b", `<path d="M0 14 Q7 4 14 14 T28 14 M14 14 L14 28" stroke="${c}" stroke-width="2.6" fill="none"/>`, 28, 28);
+      blur("b-pulse", 12);
+      g.arms.forEach(a => over.push(`<ellipse cx="${a.c[0]}" cy="${a.c[1]}" rx="${a.rx * 0.8}" ry="${a.ry}" transform="rotate(${a.r} ${a.c[0]} ${a.c[1]})" fill="url(#p-vessel-b)" opacity="${loss ? 0.25 : 0.6}"/>`));
+      over.push(`<ellipse cx="${g.neck[0]}" cy="${g.neck[1]}" rx="48" ry="62" fill="url(#p-vessel-b)" opacity="${loss ? 0.25 : 0.7}"/>
+        ${loss ? "" : `<circle cx="${g.neck[0]}" cy="${g.neck[1]}" r="46" fill="${c}" opacity=".35" filter="url(#b-pulse)"/>`}`);
+    }
+
+    return `<svg viewBox="0 0 1000 1000" width="100%" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <defs>${defs.join("")}</defs>
+      <image href="${img}" width="1000" height="1000"/>
+      ${under.join("")}${over.join("")}</svg>`;
+  }
+
+  function legend() {
+    const ul = document.getElementById("avatar-legend"); ul.replaceChildren();
+    const rows = Object.values(saved);
+    if (!rows.length) { const li = document.createElement("li"); li.className = "empty"; li.textContent = "No edits on the avatar yet. Finish an edit on “Compare species” and it appears here."; ul.append(li); return; }
+    rows.forEach(t => {
+      const li = document.createElement("li");
+      const sw = document.createElement("span"); sw.className = "sw"; sw.style.background = hex(t.color);
+      const body = document.createElement("div");
+      const h = document.createElement("b"); h.textContent = t.label + (fresh.has(t.region) ? "  · new" : "");
+      const dir = t.direction === "loss" ? "weaker / smaller" : t.direction === "changed" ? "marked, same size" : `size ×${num(t.scale, 1).toFixed(2)}`;
+      const l1 = document.createElement("div"); l1.className = "help"; l1.textContent = `${dir} · ${t.material_name}`;
+      const l2 = document.createElement("div"); l2.className = "help"; l2.textContent = `${t.source} — ${t.why}`;
+      body.append(h, l1, l2); li.append(sw, body); ul.append(li);
+    });
+  }
+
+  function render() {
+    host.innerHTML = figure();
+    const who = gender === "female" ? "Female avatar" : "Male avatar";
+    host.setAttribute("aria-label", Object.keys(saved).length
+      ? `${who} with edits: ` + Object.values(saved).map(t => t.label).join(", ") : `${who}, no edits yet`);
+    document.querySelectorAll(".avatar-pick button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.gender === gender)));
+    legend();
+  }
+  document.querySelectorAll(".avatar-pick button").forEach(b => b.onclick = () => {
+    gender = b.dataset.gender; try { localStorage.setItem(GKEY, gender); } catch (_) {} render();
+  });
+  document.getElementById("avatar-reset").onclick = () => {
+    saved = {}; fresh.clear(); try { localStorage.removeItem(KEY); } catch (_) {}
+    document.getElementById("avatar-note").hidden = true; render();
+  };
+  render();
+})();
+</script>

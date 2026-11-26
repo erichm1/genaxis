@@ -1,6 +1,5 @@
 import requests
 import logging
-from crispr.models import Gene, Species
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +25,7 @@ def list_ucsc_genomes():
     url = _build_url("list/ucscGenomes")
     logger.info(f"Solicitando genomas UCSC: {url}")
     try:
-        response = requests.get(url)
+        response = requests.get(url, timeout=60)
         response.raise_for_status()
         logger.info(f"Resposta recebida com status {response.status_code}")
         return response.json()
@@ -41,7 +40,7 @@ def list_tracks(genome):
     url = _build_url("list/tracks", genome=genome)
     logger.info(f"Solicitando tracks para genoma '{genome}': {url}")
     try:
-        response = requests.get(url)
+        response = requests.get(url, timeout=60)
         response.raise_for_status()
         logger.info(f"Resposta recebida com status {response.status_code}")
         return response.json()
@@ -56,20 +55,22 @@ def map_row_to_dict(data_row, columns):
     return dict(zip(columns, data_row))
 
 
-def fetch_genes_for_species(genome="hg38", track="refGene", max_items=None):
-    params = {
-        "genome": genome,
-        "track": track,
-        "jsonOutputArrays": 1,
-    }
+def fetch_genes_for_species(genome="hg38", track="refGene", max_items=None, chrom=None):
+    """Return gene rows (list of dicts keyed by UCSC column name) for a genome/track.
+
+    Pure fetch + parse: no database access. Persisting is the caller's job
+    (see the ``import_ucsc_genes`` management command).
+    """
+    params = {"genome": genome, "track": track, "jsonOutputArrays": 1}
     if max_items is not None:
         params["maxItemsOutput"] = str(max_items)
+    if chrom:
+        params["chrom"] = chrom
 
     url = _build_url("getData/track", **params)
     logger.info(f"Buscando genes para genoma '{genome}', track '{track}': {url}")
-
     try:
-        response = requests.get(url)
+        response = requests.get(url, timeout=60)
         response.raise_for_status()
         data = response.json()
     except requests.RequestException as e:
@@ -80,42 +81,40 @@ def fetch_genes_for_species(genome="hg38", track="refGene", max_items=None):
         logger.warning(f"Track '{track}' não encontrado na resposta")
         return []
 
-    column_types = data.get("columnTypes", [])
-    columns = [col["name"] for col in column_types]
+    columns = [col["name"] for col in data.get("columnTypes", [])]
     track_data = data[track]
+    # Without ``chrom`` the API groups rows per chromosome; with it, a flat list.
+    groups = track_data.values() if isinstance(track_data, dict) else [track_data]
+    return [map_row_to_dict(row, columns) for rows in groups for row in rows]
 
-    species, _ = Species.objects.get_or_create(name="Caenorhabditis elegans")
 
-    genes_imported = 0
-    for chrom_key, genes_list in track_data.items():
-        for data_row in genes_list:
-            gene_data = map_row_to_dict(data_row, columns)
-            try:
-                Gene.objects.create(
-                    bin=gene_data["bin"],
-                    name=gene_data["name"],
-                    chrom=gene_data["chrom"],
-                    strand=gene_data["strand"],
-                    txStart=gene_data["txStart"],
-                    txEnd=gene_data["txEnd"],
-                    cdsStart=gene_data["cdsStart"],
-                    cdsEnd=gene_data["cdsEnd"],
-                    exonCount=gene_data["exonCount"],
-                    exonStarts=gene_data["exonStarts"],
-                    exonEnds=gene_data["exonEnds"],
-                    score=gene_data["score"],
-                    name2=gene_data["name2"],
-                    cdsStartStat=gene_data["cdsStartStat"],
-                    cdsEndStat=gene_data["cdsEndStat"],
-                    exonFrames=gene_data["exonFrames"],
-                    species=species,
-                )
-                genes_imported += 1
-            except Exception as ex:
-                logger.error(f"Erro ao importar gene: {ex} | Dados: {gene_data}")
+def _int_list(value):
+    """UCSC returns exonStarts/Ends as '1,2,3,' strings or lists."""
+    if isinstance(value, str):
+        value = value.split(",")
+    return [int(v) for v in value if str(v).strip() != ""]
 
-    logger.info(f"Importação finalizada: {genes_imported} genes importados para a espécie '{species.name}'")
-    return genes_imported
+
+def build_cds(gene_data, genomic_dna, region_start):
+    """Splice the coding sequence of a gene out of its genomic DNA.
+
+    ``genomic_dna`` covers [region_start, region_start+len) on the + strand.
+    Exons are clipped to [cdsStart, cdsEnd), concatenated, and reverse
+    complemented for '-' strand genes.
+    """
+    from Bio.Seq import Seq
+
+    cds_start, cds_end = int(gene_data["cdsStart"]), int(gene_data["cdsEnd"])
+    parts = []
+    for start, end in zip(_int_list(gene_data["exonStarts"]), _int_list(gene_data["exonEnds"])):
+        lo, hi = max(start, cds_start), min(end, cds_end)
+        if lo < hi:
+            parts.append(genomic_dna[lo - region_start: hi - region_start])
+    cds = "".join(parts).upper()
+    if gene_data.get("strand") == "-":
+        cds = str(Seq(cds).reverse_complement())
+    return cds
+
 
 def fetch_sequence_for_region(genome, chrom, start, end, rev_comp=False):
     """
@@ -132,7 +131,7 @@ def fetch_sequence_for_region(genome, chrom, start, end, rev_comp=False):
     url = _build_url("getData/sequence", **params)
     logger.info(f"Solicitando sequência para região {chrom}:{start}-{end} no genoma '{genome}': {url}")
     try:
-        response = requests.get(url)
+        response = requests.get(url, timeout=60)
         response.raise_for_status()
         logger.info(f"Resposta recebida com status {response.status_code}")
         return response.json()
@@ -153,7 +152,7 @@ def search_ucsc(term, genome, categories=None):
     url = _build_url("search", **params)
     logger.info(f"Buscando termo '{term}' no genoma '{genome}' com categorias '{categories}': {url}")
     try:
-        response = requests.get(url)
+        response = requests.get(url, timeout=60)
         response.raise_for_status()
         logger.info(f"Resposta recebida com status {response.status_code}")
         return response.json()

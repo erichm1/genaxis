@@ -1,78 +1,75 @@
-from django.core.management.base import BaseCommand
-from crispr.models import Species, Gene
-from clients.ucsc_client import fetch_genes_for_species
+from django.core.management.base import BaseCommand, CommandError
+
+from clients import ucsc_client
+from crispr.models import Gene, Species
+
+
+def _csv(value):
+    """Store list-like UCSC fields as comma-separated text."""
+    if isinstance(value, (list, tuple)):
+        return ",".join(str(v) for v in value)
+    return value or ""
+
+
+def _strand(value):
+    if isinstance(value, int):
+        return "+" if value == 1 else "-"
+    return value if value in ("+", "-") else None
 
 
 class Command(BaseCommand):
-    help = "Importa genes da UCSC Genome API para uma espécie"
+    help = "Importa genes da UCSC Genome API para uma espécie (opcionalmente com a sequência codificante)"
 
     def add_arguments(self, parser):
+        parser.add_argument("species_name", help="Nome da espécie (ex: 'Homo sapiens')")
+        parser.add_argument("genome", help="Código do genoma UCSC (ex: hg38)")
+        parser.add_argument("--track", default="refGene")
+        parser.add_argument("--chrom", help="Limita a um cromossomo (recomendado: ex. chr17)")
+        parser.add_argument("--limit", type=int, help="Número máximo de genes")
         parser.add_argument(
-            'species_name', type=str, help='Nome da espécie (ex: Homo sapiens)'
-        )
-        parser.add_argument(
-            'genome', type=str, help='Código do genoma UCSC (ex: hg38)'
-        )
+            "--with-sequence", action="store_true",
+            help="Baixa o DNA e grava a CDS (exons unidos) em Gene.sequence, usada pelo simulador CRISPR")
 
-    def handle(self, *args, **options):
-        species_name = options['species_name']
-        genome = options['genome']
-
-        species, created = Species.objects.get_or_create(name=species_name)
+    def handle(self, *args, **opts):
+        species, created = Species.objects.get_or_create(name=opts["species_name"])
         if created:
-            self.stdout.write(f"Espécie '{species_name}' criada.")
+            self.stdout.write(f"Espécie '{species.name}' criada.")
 
-        # Obtemos a lista de genes (espera-se que essa função retorne uma lista de dicionários)
-        genes = fetch_genes_for_species(genome=genome)
-        total_genes = fetch_genes_for_species(genome=genome)
-        self.stdout.write(f"Total de genes recebidos: {total_genes}")
+        try:
+            rows = ucsc_client.fetch_genes_for_species(
+                genome=opts["genome"], track=opts["track"],
+                max_items=opts["limit"], chrom=opts["chrom"])
+        except Exception as exc:
+            raise CommandError(f"Falha ao consultar a UCSC: {exc}") from exc
+        self.stdout.write(f"Total de genes recebidos: {len(rows)}")
 
-        for i, gene_data in enumerate(genes, start=1):
+        imported = failed = 0
+        for row in rows:
+            name = row.get("name2") or row.get("name") or "unknown"
             try:
-                def safe_list_field(value):
-                    if isinstance(value, list):
-                        return ",".join(str(v) for v in value)
-                    return value or ""
-
-                strand_val = gene_data.get('strand')
-                if isinstance(strand_val, int):
-                    strand = '+' if strand_val == 1 else '-'
-                elif isinstance(strand_val, str):
-                    strand = strand_val
-                else:
-                    strand = '?'
-
-                gene_defaults = {
-                    'bin': gene_data.get('bin'),
-                    'chrom': gene_data.get('chrom'),
-                    'strand': strand,
-                    'txStart': gene_data.get('txStart'),
-                    'txEnd': gene_data.get('txEnd'),
-                    'cdsStart': gene_data.get('cdsStart'),
-                    'cdsEnd': gene_data.get('cdsEnd'),
-                    'exonCount': gene_data.get('exonCount'),
-                    'exonStarts': safe_list_field(gene_data.get('exonStarts')),
-                    'exonEnds': safe_list_field(gene_data.get('exonEnds')),
-                    'score': gene_data.get('score'),
-                    'exonFrames': safe_list_field(gene_data.get('exonFrames')),
+                defaults = {
+                    "bin": row.get("bin"), "chrom": row.get("chrom"),
+                    "strand": _strand(row.get("strand")),
+                    "txEnd": row.get("txEnd"), "cdsStart": row.get("cdsStart"),
+                    "cdsEnd": row.get("cdsEnd"), "exonCount": row.get("exonCount"),
+                    "exonStarts": _csv(row.get("exonStarts")),
+                    "exonEnds": _csv(row.get("exonEnds")),
+                    "score": row.get("score"), "exonFrames": _csv(row.get("exonFrames")),
                 }
-
-                gene_name = gene_data.get('name2') or gene_data.get('name') or "unknown"
-
+                if opts["with_sequence"]:
+                    defaults["sequence"] = self._cds(opts["genome"], row)
                 Gene.objects.update_or_create(
-                    species=species,
-                    name=gene_name,
-                    defaults=gene_defaults
-                )
+                    species=species, name=name, txStart=row.get("txStart"), defaults=defaults)
+                imported += 1
+            except Exception as exc:  # keep going; report at the end
+                failed += 1
+                self.stderr.write(f"Erro ao importar gene {name}: {exc}")
 
-                if i % 100 == 0 or i == total_genes:
-                    self.stdout.write(f"{i} genes importados...")
+        self.stdout.write(self.style.SUCCESS(
+            f"Importação finalizada: {imported} genes para '{species.name}' ({failed} falhas)"))
 
-            except Exception as e:
-                self.stderr.write(
-                    f"Erro ao importar gene {gene_data.get('name', 'unknown')}: {e}"
-                )
-
-        self.stdout.write(
-            f"Importação finalizada: {total_genes} genes importados para a espécie '{species_name}'"
-        )
+    @staticmethod
+    def _cds(genome, row):
+        start, end = int(row["txStart"]), int(row["txEnd"])
+        data = ucsc_client.fetch_sequence_for_region(genome, row["chrom"], start, end)
+        return ucsc_client.build_cds(row, data["dna"], start)

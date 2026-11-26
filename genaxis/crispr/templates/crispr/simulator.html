@@ -1,0 +1,123 @@
+{% extends "crispr/base.html" %}
+{% block title %}Edit a gene{% endblock %}
+{% block content %}
+  <h1>Edit a gene with CRISPR</h1>
+  <p class="sub">Choose a gene, pick where to cut, and see what happens to the protein it makes.
+    <a href="{% url 'help_article' 'quickstart' %}">New here? Read the 2-minute guide.</a></p>
+
+  <ol class="steps" aria-label="Steps">
+    <li class="{% if result %}done{% elif guides %}done{% else %}on{% endif %}">1 · Your DNA</li>
+    <li class="{% if result %}done{% elif guides %}on{% endif %}">2 · Pick where to cut</li>
+    <li class="{% if result %}on{% endif %}">3 · See the result</li>
+  </ol>
+
+  {% if loaded_from %}<div class="callout">Loaded the human <b>{{ loaded_from }}</b> gene. Press <i>Find cutting spots</i>, choose one,
+    then use the default random repair — or set “Letters added/removed” to <b>−1</b> under <i>More options</i> to switch the gene off.</div>{% endif %}
+  {% if error %}<div class="alert">{{ error }}</div>{% endif %}
+
+  {% if form %}
+  {% if result %}<details class="adv"><summary>Change the DNA or the edit and try again</summary>{% endif %}
+  <form method="post" class="card" action="{% url 'simulator' %}">
+    {% csrf_token %}
+    {% if form.gene.field.queryset %}
+      <label for="{{ form.gene.id_for_label }}">Use a saved gene</label>{{ form.gene }}
+    {% endif %}
+    <label for="{{ form.sequence.id_for_label }}">Gene DNA</label>{{ form.sequence }}
+    <p class="help">{{ form.sequence.help_text }} {% if not loaded_from %}The sample is a fluorescent-protein gene, so you can just press the button.{% endif %}</p>{{ form.sequence.errors }}
+
+    <label for="{{ form.mode.id_for_label }}">{{ form.mode.label }}</label>{{ form.mode }}
+
+    <details class="more" {% if form.mode.value == 'hdr' or form.donor.errors or form.hdr_delete.errors or form.indel.errors or form.indel.value %}open{% endif %}>
+      <summary>More options</summary>
+      <div class="grid">
+        <div><label>Letters added (+) or removed (−)</label>{{ form.indel }}<p class="help">{{ form.indel.help_text }}</p>{{ form.indel.errors }}</div>
+        <div><label>DNA piece to paste in</label>{{ form.donor }}<p class="help">{{ form.donor.help_text }} Only used for “paste in”.</p>{{ form.donor.errors }}</div>
+        <div><label>Letters it replaces</label>{{ form.hdr_delete }}<p class="help">{{ form.hdr_delete.help_text }}</p>{{ form.hdr_delete.errors }}</div>
+        <div><label>Repeatable-random number</label>{{ form.seed }}<p class="help">{{ form.seed.help_text }}</p></div>
+        <div><label>PAM</label>{{ form.pam }}<p class="help">{{ form.pam.help_text }}</p>{{ form.pam.errors }}</div>
+      </div>
+    </details>
+
+    {% if guides %}
+      <h2 style="margin-top:20px">Pick where to cut <span class="help">— {{ guides|length }} possible spot{{ guides|length|pluralize }}</span></h2>
+      <p class="help">Each spot needs a 20-letter “guide”. We ranked them; the top one is a good default.</p>
+      <div class="scroll"><table>
+        <tr><th></th><th>Guide</th><th>Quality</th><th>Cuts at letter</th></tr>
+        {% for g in guides %}
+        <tr><td><input type="radio" name="guide" value="{{ g.protospacer }}" style="width:auto" {% if forloop.first %}checked{% endif %} aria-label="Choose guide {{ g.protospacer }}"></td>
+          <td class="mono">{{ g.protospacer }}</td>
+          <td><span class="badge {{ g.quality }}">{{ g.quality }}</span>{% if forloop.first %}<span class="reco">recommended</span>{% endif %}</td>
+          <td>{{ g.cut_position }}</td></tr>
+        {% endfor %}
+      </table></div>
+      <button type="submit">Simulate the edit</button>
+    {% else %}
+      <button type="submit">Find cutting spots</button>
+    {% endif %}
+  </form>
+  {% if result %}</details>{% endif %}
+  {% endif %}
+
+  {% if result %}
+  {% with c=report.protein_comparison %}
+  <div class="card">
+    <span class="tag {% if summary.level == 'none' %}ok{% elif summary.level == 'severe' %}bad{% else %}mild{% endif %}">{{ summary.level_label }}</span>
+    {% if edit %}<span class="help">&nbsp;saved edit on {{ edit.gene }}</span>{% endif %}
+    <p class="headline">{{ summary.headline }}</p>
+    <p class="lead">{{ summary.detail }}</p>
+    <div class="stats">
+      <div class="stat"><b>{% if report.dna_delta > 0 %}+{% endif %}{{ report.dna_delta }}</b><span>DNA letters added/removed</span></div>
+      <div class="stat"><b>{{ report.original_properties.length }} → {{ report.edited_properties.length }}</b><span>protein length (amino acids)</span></div>
+      <div class="stat"><b>{{ c.identity_pct }}%</b><span>protein still the same</span></div>
+    </div>
+    <details class="more">
+      <summary>More details</summary>
+      <p class="help"><b>Technical name:</b> {{ summary.technical }} (<a href="{% url 'help_article' 'reading-results' %}">what does this mean?</a>) ·
+        {{ report.description }} · guide <span class="mono">{{ report.guide.protospacer }}</span>, {{ report.guide.strand }} strand, PAM {{ report.guide.pam }}</p>
+      <div class="stats">
+        <div class="stat"><b>{{ report.original_properties.mass_da|floatformat:0 }} → {{ report.edited_properties.mass_da|floatformat:0 }}</b><span>weight (Da)</span></div>
+        <div class="stat"><b>{{ report.original_properties.pi|default_if_none:"–" }} → {{ report.edited_properties.pi|default_if_none:"–" }}</b><span>isoelectric point</span></div>
+        <div class="stat"><b>{{ report.original_properties.gravy|default_if_none:"–" }} → {{ report.edited_properties.gravy|default_if_none:"–" }}</b><span>water-loving score (GRAVY)</span></div>
+      </div>
+    </details>
+  </div>
+
+  {% include "crispr/_avatar.html" %}
+
+  <div class="card">
+    <h2>Where the cut happens</h2>
+    <p class="help">Top line = original DNA, bottom = after the edit. The red line is the cut.</p>
+    <div class="dna">
+      {% for top, bottom in dna.row_pairs %}
+        <div class="row"><span class="lbl">before</span>{% for b in top %}<span class="b {{ b.cls }}">{{ b.ch }}</span>{% endfor %}</div>
+        <div class="row"><span class="lbl">after</span>{% for b in bottom %}<span class="b {{ b.cls }}">{{ b.ch }}</span>{% endfor %}</div>
+        <div class="row"></div>
+      {% endfor %}
+    </div>
+    <div class="legend">
+      <span><i style="background:var(--guide)"></i>guide's target</span>
+      <span><i style="background:var(--pam)"></i>PAM (docking tag)</span>
+      <span><i style="box-shadow:inset 2px 0 0 var(--changed)"></i>cut</span>
+      <span><i style="background:var(--ins)"></i>added</span>
+      <span><i style="background:var(--del)"></i>removed</span>
+    </div>
+  </div>
+
+  {% include "crispr/_protein_cards.html" %}
+
+  {% if report.off_targets %}
+  <details class="adv">
+    <summary>Advanced: look-alike spots the guide might also cut ({{ report.off_targets|length }})</summary>
+    <p class="help">Places in <i>this sequence</i> that nearly match the guide. A real genome has many more, so this is only a hint.</p>
+    <table>
+      <tr><th>Position</th><th>Strand</th><th>Site</th><th>PAM</th><th>Mismatches</th></tr>
+      {% for o in report.off_targets %}
+      <tr><td>{{ o.start }}</td><td>{{ o.strand }}</td><td class="mono">{{ o.site }}</td><td class="mono">{{ o.pam }}</td><td>{{ o.mismatches }}</td></tr>
+      {% endfor %}
+    </table>
+  </details>
+  {% endif %}
+  {% endwith %}
+  {% endif %}
+{% endblock %}
+{% block scripts %}{% if result %}{% include "crispr/_viewer3d.html" %}{% endif %}{% endblock %}

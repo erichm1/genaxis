@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}GenAxis{% endblock %} · GenAxis</title>
+{% include "crispr/_style.html" %}
+{% block extra_head %}{% endblock %}
+</head>
+<body>
+{% with page=request.resolver_match.url_name %}
+<header class="topnav">
+  <div class="topnav-in">
+    <a class="brand" href="{% url 'simulator' %}">GenAxis</a>
+    <nav aria-label="Main">
+      <a href="{% url 'simulator' %}" {% if page == 'simulator' or page == 'edit-detail' %}aria-current="page"{% endif %}>Edit a gene</a>
+      <a href="{% url 'orthologs' %}" {% if page == 'orthologs' %}aria-current="page"{% endif %}>Compare species</a>
+      <a href="{% url 'help_index' %}" {% if page == 'help_index' or page == 'help_section' or page == 'help_article' %}aria-current="page"{% endif %}>Help &amp; guides</a>
+      <a href="/swagger/" class="ext" title="For developers">API ↗</a>
+    </nav>
+  </div>
+</header>
+{% endwith %}
+<main>
+{% block content %}{% endblock %}
+</main>
+{% block scripts %}{% endblock %}
+</body>
+</html>

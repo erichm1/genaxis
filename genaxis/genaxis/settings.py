@@ -44,6 +44,7 @@ INSTALLED_APPS = [
     ## modules
     'rest_framework',
     'crispr',
+    'helpcenter',
     'drf_yasg',
 ]
 

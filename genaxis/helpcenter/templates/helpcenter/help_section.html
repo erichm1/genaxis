@@ -1,0 +1,16 @@
+{% extends "helpcenter/help_base.html" %}
+{% block help_title %}{{ section.title }}{% endblock %}
+
+{% block help_content %}
+<nav class="help-crumbs" aria-label="breadcrumb"><a href="{% url 'help_index' %}">Help center</a> › {{ section.title }}</nav>
+<h1>{{ section.title }}{% if not section.is_published %} <span class="badge">Draft</span>{% endif %}</h1>
+<p class="sub">{{ section.description }}</p>
+{% for a in guides %}
+<a class="help-card" href="{% url 'help_article' a.slug %}">
+  <b>{{ a.title }}{% if not a.is_published %} <span class="badge">Draft</span>{% endif %}</b>
+  <span class="help">{{ a.summary }}</span>
+</a>
+{% empty %}
+<p class="help-empty">No articles in this section yet.</p>
+{% endfor %}
+{% endblock %}

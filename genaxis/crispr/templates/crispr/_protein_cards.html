@@ -1,0 +1,65 @@
+  <div class="card">
+    <h2>The protein, before and after</h2>
+    <svg viewBox="0 0 720 78" width="100%" role="img"
+         aria-label="Protein length comparison: original {{ report.original_properties.length }} aa, edited {{ report.edited_properties.length }} aa">
+      <text x="0" y="12" class="muted">before</text>
+      <rect x="0" y="18" width="{{ protein.bar.orig_w }}" height="16" rx="3" fill="var(--accent)" opacity=".55"/>
+      <text x="0" y="52" class="muted">after</text>
+      {% for s in protein.bar.segments %}
+      <rect x="{{ s.x }}" y="58" width="{{ s.w }}" height="16" fill="{% if s.changed %}var(--changed){% else %}var(--accent){% endif %}" opacity="{% if s.changed %}.8{% else %}.55{% endif %}"/>
+      {% endfor %}
+    </svg>
+    <p class="help">Blue = unchanged amino acids · red = changed. Each letter below is one amino acid.</p>
+
+    <div class="aln">
+      {% for row in protein.rows %}
+      <div class="block">
+        <div class="row"><span class="rowname">before</span><span class="num">{{ row.start_a }}</span>{% for r in row.original %}<span class="r {{ r.cls }}">{{ r.ch }}</span>{% endfor %}</div>
+        <div class="row"><span class="rowname">after</span><span class="num">{{ row.start_b }}</span>{% for r in row.edited %}<span class="r {{ r.cls }}">{{ r.ch }}</span>{% endfor %}</div>
+      </div>
+      {% endfor %}
+    </div>
+    <div class="legend">
+      <span><i style="background:var(--hydrophobic)"></i>hydrophobic</span>
+      <span><i style="background:var(--polar)"></i>polar</span>
+      <span><i style="background:var(--basic)"></i>basic (+)</span>
+      <span><i style="background:var(--acidic)"></i>acidic (−)</span>
+      <span><i style="outline:2px solid var(--changed);outline-offset:-2px"></i>differs from original</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>3D picture <span class="help">(a schematic, not the real fold)</span></h2>
+    {{ model3d|json_script:"model3d-data" }}
+    <div class="viewers">
+      <figure><canvas class="v3d" data-chain="original" aria-label="3D backbone of the original protein"></canvas>
+        <figcaption>Before · {{ model3d.original.stats.helix }}% spiral · {{ model3d.original.stats.strand }}% strand · {{ model3d.original.stats.coil }}% loop</figcaption></figure>
+      <figure><canvas class="v3d" data-chain="edited" aria-label="3D backbone of the edited protein"></canvas>
+        <figcaption>After · {{ model3d.edited.stats.helix }}% spiral · {{ model3d.edited.stats.strand }}% strand · {{ model3d.edited.stats.coil }}% loop</figcaption></figure>
+    </div>
+    <div class="legend" style="margin-bottom:8px">
+      <span><i style="border-radius:50%;background:#3b82f6"></i>spiral</span>
+      <span><i style="border-radius:50%;background:#14b8a6"></i>flat strand</span>
+      <span><i style="border-radius:50%;background:#94a3b8"></i>loose loop</span>
+      <span><i style="border-radius:50%;border:2px solid var(--changed);background:var(--changed)"></i>changed amino acid (a ring on “before” marks what gets replaced)</span>
+    </div>
+    <button type="button" id="v3d-spin" style="margin:0 6px 0 0">Pause spinning</button>
+    <button type="button" id="v3d-dots" style="margin:0 6px 0 0">Hide dots</button>
+    <button type="button" id="v3d-reset" style="margin:0">Reset view</button>
+    <p class="help">This sketch shows <em>where</em> the edits land on the protein chain. It is not how the protein really folds. Drag to turn it, scroll to zoom, hover a dot for its name, and <b>click anywhere on the chain</b> to pin a card showing exactly what the edit did there.</p>
+  </div>
+
+  <details class="adv">
+    <summary>Advanced: water-loving vs water-avoiding plot (hydropathy)</summary>
+    <svg viewBox="0 0 {{ hydropathy.width }} {{ hydropathy.height }}" width="100%" role="img"
+         aria-label="Hydropathy profile of the original and edited protein">
+      <line x1="0" x2="{{ hydropathy.width }}" y1="{{ hydropathy.zero_y }}" y2="{{ hydropathy.zero_y }}" stroke="var(--line)"/>
+      <polyline points="{{ hydropathy.original }}" fill="none" stroke="var(--accent)" stroke-width="1.6" opacity=".8"/>
+      <polyline points="{{ hydropathy.edited }}" fill="none" stroke="var(--changed)" stroke-width="1.6" stroke-dasharray="4 3"/>
+    </svg>
+    <div class="legend">
+      <span><i style="background:var(--accent)"></i>original</span>
+      <span><i style="background:var(--changed)"></i>edited</span>
+      <span>above the line = hydrophobic, below = hydrophilic</span>
+    </div>
+  </details>

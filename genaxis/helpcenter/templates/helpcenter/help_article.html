@@ -1,0 +1,26 @@
+{% extends "helpcenter/help_base.html" %}
+{% block help_title %}{{ article.title }}{% endblock %}
+
+{% block help_content %}
+<nav class="help-crumbs" aria-label="breadcrumb"><a href="{% url 'help_index' %}">Help center</a>{% if section %} › <a href="{% url 'help_section' section.slug %}">{{ section.title }}</a>{% endif %}</nav>
+<h1>{{ article.title }}{% if not article.is_published %} <span class="badge">Draft</span>{% endif %}</h1>
+<p class="help">Updated {{ article.updated_at|date:"M j, Y" }}</p>
+
+<div class="help-article-row">
+  <article class="help-body">
+    {{ body }}
+    {% if prev_article or next_article %}
+    <div class="help-pager">
+      <div>{% if prev_article %}<a href="{% url 'help_article' prev_article.slug %}">← {{ prev_article.title }}</a>{% endif %}</div>
+      <div class="right">{% if next_article %}<a href="{% url 'help_article' next_article.slug %}">{{ next_article.title }} →</a>{% endif %}</div>
+    </div>
+    {% endif %}
+  </article>
+  {% if toc|length > 1 %}
+  <nav class="help-toc" aria-label="On this page">
+    <div class="help">On this page</div>
+    {% for level, hid, title in toc %}<a class="{% if level == 3 %}sub3{% endif %}" href="#{{ hid }}">{{ title }}</a>{% endfor %}
+  </nav>
+  {% endif %}
+</div>
+{% endblock %}

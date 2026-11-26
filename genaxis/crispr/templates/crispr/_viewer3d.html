@@ -1,0 +1,234 @@
+<script>
+(function () {
+  const dataEl = document.getElementById("model3d-data");
+  if (!dataEl) return;
+  const model = JSON.parse(dataEl.textContent);
+  const COLORS = { H: "#3b82f6", E: "#14b8a6", C: "#94a3b8" };
+  const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  // rotation shared by both views
+  let yaw = 0.6, pitch = 0.3, zoom = 1, spin = !reduce, showDots = true, hovering = false, sel = null;   // sel = {chain, i}: the clicked residue
+  const views = [...document.querySelectorAll("canvas.v3d")].map(cv => {
+    const tip = document.createElement("div"); tip.className = "v3d-tip"; tip.hidden = true; cv.parentElement.appendChild(tip);
+    const card = document.createElement("div"); card.className = "v3d-card"; card.hidden = true; cv.parentElement.appendChild(card);
+    return { cv, ctx: cv.getContext("2d"), chain: model[cv.dataset.chain], tip, card, hover: null, mouse: null, pts: [] };
+  });
+  // common scale so both chains are drawn at the same size
+  let radius = 1;
+  views.forEach(v => v.chain.coords.forEach(p => { radius = Math.max(radius, Math.hypot(p[0], p[1], p[2])); }));
+
+  const AA = { A:"Alanine", R:"Arginine", N:"Asparagine", D:"Aspartic acid", C:"Cysteine", Q:"Glutamine", E:"Glutamic acid",
+    G:"Glycine", H:"Histidine", I:"Isoleucine", L:"Leucine", K:"Lysine", M:"Methionine", F:"Phenylalanine", P:"Proline",
+    S:"Serine", T:"Threonine", W:"Tryptophan", Y:"Tyrosine", V:"Valine" };
+  const SS = { H: "spiral (helix)", E: "flat strand", C: "loose loop" };
+  const name = a => AA[a] ? `${AA[a]} (${a})` : a;
+  const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+
+  // Which residue of this view's chain is selected (the clicked one, or its counterpart in the other chain)
+  function selIndex(v) {
+    if (!sel) return null;
+    if (sel.chain === v.cv.dataset.chain) return sel.i;
+    const j = model[sel.chain].partner_idx[sel.i];
+    return j >= 0 ? j : null;
+  }
+
+  // Facts about one residue and what the edit did to it
+  function describe(v, i) {
+    const ch = v.chain, edited = v.cv.dataset.chain === "edited";
+    const other = model[edited ? "original" : "edited"], j = ch.partner_idx[i];
+    const aa = ch.seq[i], codon = ch.codons[i];
+    const lines = [];
+    let changed = !!ch.changed[i];
+    if (changed) {
+      if (j >= 0) {
+        const oa = other.seq[j];
+        lines.push(edited ? `Was ${name(oa)} → now ${name(aa)}` : `Becomes ${name(oa)} after the edit`);
+      } else {
+        lines.push(edited ? "Newly added by the edit"
+          : (other.seq.length <= i && /^(frameshift|nonsense)/.test(ch.effect)
+              ? "Lost: the edited protein stops before this point" : "Removed by the edit"));
+      }
+      if (edited && /^frameshift/.test(ch.effect) && ch.first_diff !== null && i >= ch.first_diff)
+        lines.push("The reading frame is shifted from here, so this amino acid is scrambled.");
+    } else {
+      lines.push("Not changed by this edit.");
+      let best = null;
+      ch.changed.forEach((c, k) => { if (c && (best === null || Math.abs(k - i) < Math.abs(best - i))) best = k; });
+      lines.push(best === null ? "Nothing in this protein changed."
+        : `Closest changed amino acid: #${best + 1} (${plural(Math.abs(best - i), "position")} away).`);
+    }
+    if (codon) {
+      if (changed && j >= 0 && other.codons[j]) {
+        const a = edited ? other.codons[j] : codon, b = edited ? codon : other.codons[j];
+        const diff = [...a].filter((c, k) => c !== b[k]).length;
+        lines.push(`DNA: ${a} → ${b} (${plural(diff, "letter")} differ${diff === 1 ? "s" : ""})`);
+      } else lines.push(`DNA codon: ${codon}`);
+    }
+    lines.push(`Sits in a ${SS[ch.ss[i]] || "loop"}.`);
+    return { title: `${name(aa)} · #${i + 1}`, when: edited ? "After the edit" : "Before the edit", changed, lines };
+  }
+
+  function updateCard(v) {
+    const i = selIndex(v);
+    if (i === null || !v.pts[i]) { v.card.hidden = true; return; }
+    const d = describe(v, i), p = v.pts[i], w = v.cv.clientWidth, h = v.cv.clientHeight;
+    v.card.replaceChildren();
+    const head = document.createElement("div"); head.className = "ch";
+    const t = document.createElement("b"); t.textContent = d.title;
+    const x = document.createElement("button"); x.type = "button"; x.className = "cx"; x.textContent = "×"; x.title = "Close (Esc)";
+    x.setAttribute("aria-label", "Close details"); x.onclick = () => { sel = null; render(); };
+    head.append(t, x);
+    const when = document.createElement("div"); when.className = "cw"; when.textContent = d.when;
+    v.card.append(head, when);
+    d.lines.forEach((l, k) => { const e = document.createElement("div"); if (k === 0) e.className = "cs"; e.textContent = l; v.card.append(e); });
+    v.card.classList.toggle("changed", d.changed);
+    v.card.hidden = false;   // visible first so it can be measured, then kept inside the canvas
+    const cw = v.card.offsetWidth, ch = v.card.offsetHeight, clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+    v.card.style.left = `${clamp(p.x > w / 2 ? p.x - 14 - cw : p.x + 14, 4, w - cw - 4)}px`;
+    v.card.style.top = `${clamp(p.y > h * 0.55 ? p.y - 14 - ch : p.y + 14, 4, h - ch - 4)}px`;
+  }
+
+  // Nearest point on the chain (a dot OR the line between two dots) to a click, within 14px
+  function pick(v, m) {
+    const pts = v.pts; let best = null, bd = 14;
+    for (let k = 0; k < pts.length; k++) {
+      const p = pts[k]; let d = Math.hypot(p.x - m.x, p.y - m.y), idx = k;
+      if (k > 0) {
+        const a = pts[k - 1], dx = p.x - a.x, dy = p.y - a.y, L = dx * dx + dy * dy || 1;
+        const t = Math.max(0, Math.min(1, ((m.x - a.x) * dx + (m.y - a.y) * dy) / L));
+        const sd = Math.hypot(a.x + t * dx - m.x, a.y + t * dy - m.y);
+        if (sd < d) { d = sd; idx = t < 0.5 ? k - 1 : k; }
+      }
+      if (d < bd - 0.5 || (best !== null && Math.abs(d - bd) <= 0.5 && pts[idx].z > pts[best].z)) { bd = Math.min(d, bd); best = idx; }
+    }
+    return best;
+  }
+
+  function draw(v) {
+    const { cv, ctx, chain } = v, isEdited = cv.dataset.chain === "edited", dpr = devicePixelRatio || 1;
+    const w = cv.clientWidth, h = cv.clientHeight;
+    if (cv.width !== w * dpr || cv.height !== h * dpr) { cv.width = w * dpr; cv.height = h * dpr; }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const n = chain.coords.length;
+    if (!n) { ctx.fillStyle = css("--muted"); ctx.fillText("No protein produced (start codon lost).", 12, 24); return; }
+    const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+    const s = zoom * 0.42 * Math.min(w, h) / radius;
+    const pts = chain.coords.map((p, i) => {
+      const x1 = p[0] * cy + p[2] * sy, z1 = -p[0] * sy + p[2] * cy;
+      const y2 = p[1] * cp - z1 * sp, z2 = p[1] * sp + z1 * cp;
+      return { x: w / 2 + x1 * s, y: h / 2 + y2 * s, z: z2, i };
+    });
+    const bond = (a, b) => {
+      const t = Math.min(1, Math.max(0, ((a.z + b.z) / 2 / radius + 1) / 2));   // 0 far .. 1 near
+      return { z: (a.z + b.z) / 2, draw() {
+        ctx.globalAlpha = 0.35 + 0.65 * t;
+        ctx.lineCap = "round"; ctx.lineWidth = (1.5 + 3.5 * t) * Math.max(0.6, Math.min(1.6, zoom));
+        ctx.strokeStyle = (isEdited && chain.changed[b.i]) ? css("--changed") : COLORS[chain.ss[b.i]];
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+      } };
+    };
+    const dot = (p, chain, edited, view) => {
+      const t = Math.min(1, Math.max(0, (p.z / radius + 1) / 2));
+      const changed = !!chain.changed[p.i], hot = view.hover === p.i;
+      return { z: p.z + 0.01, draw() {
+        const zf = Math.max(0.7, Math.min(1.5, zoom));
+        const r = ((changed ? 4.5 : 2.4) + (changed ? 2.5 : 1.8) * t) * zf * (hot ? 1.5 : 1);
+        ctx.globalAlpha = hot ? 1 : (changed ? 0.95 : 0.45 + 0.55 * t);
+        ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, 7);
+        // changed residues: red dot on the edited chain, hollow red ring (the site to be replaced) on the original
+        ctx.fillStyle = changed && edited ? css("--changed") : COLORS[chain.ss[p.i]];
+        ctx.fill();
+        if (changed || hot) { ctx.lineWidth = hot ? 2 : 2.2; ctx.strokeStyle = changed ? css("--changed") : css("--ink"); ctx.stroke(); }
+        else { ctx.lineWidth = 0.8; ctx.strokeStyle = css("--card"); ctx.stroke(); }
+      } };
+    };
+    const items = [];
+    for (let i = 1; i < n; i++) items.push(bond(pts[i - 1], pts[i]));
+    v.pts = pts;
+    if (showDots) pts.forEach(p => items.push(dot(p, chain, isEdited, v)));
+    items.sort((a, b) => a.z - b.z).forEach(it => it.draw());   // painter's algorithm, far -> near
+    ctx.globalAlpha = 1;
+    // N-terminus marker
+    ctx.fillStyle = css("--ink"); ctx.beginPath(); ctx.arc(pts[0].x, pts[0].y, 4, 0, 7); ctx.fill();
+    ctx.font = "11px system-ui,sans-serif"; ctx.fillText("N", pts[0].x + 7, pts[0].y - 6);
+    const si = selIndex(v);
+    if (si !== null && pts[si]) {   // halo around the clicked residue
+      ctx.lineWidth = 2.5; ctx.strokeStyle = css("--ink"); ctx.beginPath(); ctx.arc(pts[si].x, pts[si].y, 11, 0, 7); ctx.stroke();
+      ctx.lineWidth = 1.5; ctx.strokeStyle = css("--card"); ctx.beginPath(); ctx.arc(pts[si].x, pts[si].y, 13.5, 0, 7); ctx.stroke();
+    }
+    updateTip(v);
+    updateCard(v);
+  }
+  // Residue under the pointer (nearest dot within 10px, front-most wins) -> tooltip
+  function tipText(v, i) {
+    const aa = v.chain.seq[i], other = v.chain.partner[i], edited = v.cv.dataset.chain === "edited";
+    let s = `${aa}${i + 1}`;
+    if (v.chain.changed[i]) {
+      if (edited) s += other === "-" ? " (inserted)" : ` (was ${other})`;
+      else s += other === "-" ? " → deleted" : ` → ${other} after edit`;
+    }
+    return s;
+  }
+  function updateTip(v) {
+    v.hover = null;
+    if (v.mouse && showDots) {
+      let best = 10;
+      v.pts.forEach(q => {
+        const d = Math.hypot(q.x - v.mouse.x, q.y - v.mouse.y);
+        const front = v.hover !== null && Math.abs(d - best) < 1.5 && q.z > v.pts[v.hover].z;
+        if (d < best || front) { best = Math.min(d, best); v.hover = q.i; }
+      });
+    }
+    if (v.hover === null || v.hover === selIndex(v)) { v.tip.hidden = true; return; }
+    const p = v.pts[v.hover];
+    v.tip.textContent = tipText(v, v.hover);
+    v.tip.classList.toggle("changed", !!v.chain.changed[v.hover]);
+    v.tip.style.left = `${p.x + 10}px`; v.tip.style.top = `${p.y - 28}px`;
+    v.tip.hidden = false;
+  }
+  const render = () => views.forEach(draw);
+
+  let last = 0;
+  (function tick(t) {
+    if (spin && !hovering) { yaw += (t - last) * 0.0004; render(); }
+    last = t; requestAnimationFrame(tick);
+  })(0);
+  render();
+
+  let drag = null;
+  views.forEach(view => {
+    const { cv } = view;
+    const local = e => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+    cv.addEventListener("pointerenter", () => { hovering = true; });
+    cv.addEventListener("pointerleave", () => { hovering = false; view.mouse = null; render(); });
+    let downAt = null;
+    cv.addEventListener("pointerdown", e => { drag = [e.clientX, e.clientY]; downAt = [e.clientX, e.clientY]; try { cv.setPointerCapture(e.pointerId); } catch (_) {} });
+    cv.addEventListener("pointermove", e => {
+      view.mouse = local(e);
+      if (!drag) { draw(view); return; }
+      yaw += (e.clientX - drag[0]) * 0.01; pitch = Math.max(-1.5, Math.min(1.5, pitch + (e.clientY - drag[1]) * 0.01));
+      drag = [e.clientX, e.clientY]; render();
+    });
+    cv.addEventListener("pointerup", e => {
+      drag = null;
+      if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 5) { downAt = null; return; }   // it was a drag
+      downAt = null;
+      const i = pick(view, local(e));
+      sel = i === null ? null : { chain: cv.dataset.chain, i };
+      if (sel && spin) { spin = false; btn.textContent = "Start spinning"; }   // hold still so the card is readable
+      render();
+    });
+    cv.addEventListener("wheel", e => { e.preventDefault(); zoom = Math.max(0.4, Math.min(4, zoom * (e.deltaY < 0 ? 1.1 : 0.9))); render(); }, { passive: false });
+  });
+  const btn = document.getElementById("v3d-spin");
+  if (reduce) btn.textContent = "Start spinning";
+  btn.onclick = () => { spin = !spin; btn.textContent = spin ? "Pause spinning" : "Start spinning"; };
+  const dotsBtn = document.getElementById("v3d-dots");
+  dotsBtn.onclick = () => { showDots = !showDots; dotsBtn.textContent = showDots ? "Hide dots" : "Show dots"; render(); };
+  document.getElementById("v3d-reset").onclick = () => { yaw = 0.6; pitch = 0.3; zoom = 1; render(); };
+  addEventListener("keydown", e => { if (e.key === "Escape" && sel) { sel = null; render(); } });
+  addEventListener("resize", render);
+})();
+</script>

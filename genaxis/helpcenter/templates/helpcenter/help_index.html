@@ -1,0 +1,43 @@
+{% extends "helpcenter/help_base.html" %}
+{% block help_title %}Help center{% endblock %}
+
+{% block help_content %}
+{% if q %}
+<h1>Search results</h1>
+{% for a, excerpt in results %}
+<a class="help-card" href="{% url 'help_article' a.slug %}">
+  <b>{{ a.title }}{% if not a.is_published %} <span class="badge">Draft</span>{% endif %}</b>
+  <span class="help">{{ excerpt }}</span>
+</a>
+{% empty %}
+<p class="help-empty">Nothing found for “{{ q }}”. Try other words.</p>
+{% endfor %}
+{% else %}
+<div class="help-hero">
+  <h1>How can we help?</h1>
+  <p class="sub">Guides and answers about GenAxis, from “what is CRISPR?” to reading your results. No account needed.</p>
+</div>
+
+<div class="help-grid">
+  {% for s in help_sections %}
+  <a class="help-card" href="{% url 'help_section' s.slug %}">
+    <h2>{{ s.title }}</h2>
+    <span class="help">{{ s.description }}</span>
+    <span class="help-count">{{ s.guides|length }} article{{ s.guides|length|pluralize }}</span>
+  </a>
+  {% empty %}
+  <p class="help-empty">No help articles yet. Run <code>python manage.py seed_help</code>.</p>
+  {% endfor %}
+</div>
+
+<div class="callout"><b>New here?</b> Start with the <a href="{% url 'help_article' 'quickstart' %}">2-minute quickstart</a>, or just open
+  <a href="{% url 'simulator' %}">Edit a gene</a> and press the button.</div>
+
+{% if popular %}
+<h2>Popular articles</h2>
+<ul class="help-list">
+  {% for a in popular %}<li><a href="{% url 'help_article' a.slug %}">{{ a.title }}</a></li>{% endfor %}
+</ul>
+{% endif %}
+{% endif %}
+{% endblock %}
